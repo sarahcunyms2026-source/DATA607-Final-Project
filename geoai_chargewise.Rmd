@@ -1,0 +1,381 @@
+---
+title: "GeoAI ChargeWise: EV Charging Gaps in New York City"
+subtitle: "DATA 607 Final Project, Fall 2026"
+author: "Sarah Abdelrahman"
+date: "December 14, 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+# error = TRUE: if one data source is down, the report still knits and shows the error
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, error = TRUE)
+```
+
+## 1. Research question
+
+**Can electric vehicle (EV) registrations, household income, and public charging access identify current charging infrastructure gaps and priority areas for new public EV chargers across New York City ZIP codes?**
+
+**Hypotheses:**
+
+1. ZIP codes with higher median household income have more EVs per resident.
+2. Public chargers are not distributed in proportion to EV ownership, so some ZIP codes have many EVs per public charging port (a "charging gap").
+
+Results are meant to support planning decisions, not pick exact construction sites.
+
+## 2. Packages
+
+```{r packages}
+# install.packages(c("tidyverse", "jsonlite", "randomForest", "leaflet"))
+library(tidyverse)
+library(jsonlite)
+library(randomForest)  # new technique 1: Random Forest
+library(leaflet)       # new technique 2: interactive web map
+```
+
+## 3. Data acquisition
+
+All three sources are read live from public web APIs, so the project runs on any computer with no local files. Three formats/source types are used: a Socrata API returning **CSV**, the NREL REST API returning **JSON**, and the Census API returning a **JSON array**.
+
+### 3.1 EV registrations: New York State open data (Socrata API, CSV)
+
+New York's vehicle registration data (the same DMV data NYSERDA uses for its EV registration counts) is on data.ny.gov. Instead of downloading millions of rows, I send a SoQL query so the server counts electric vehicles by ZIP code for the five NYC counties.
+
+```{r get-ev}
+soql_url <- function(base, ...) {
+  q <- list(...)
+  paste0(base, "?", paste0(names(q), "=", vapply(q, URLencode, "", reserved = TRUE),
+                           collapse = "&"))
+}
+
+nyc_counties <- "('NEW YORK','KINGS','QUEENS','BRONX','RICHMOND')"
+
+ev_url <- soql_url(
+  "https://data.ny.gov/resource/w4pv-hbkt.csv",
+  `$select` = "zip, county, count(*) AS ev_count",
+  `$where`  = paste0("fuel_type = 'ELECTRIC' AND record_type = 'VEH' AND county IN ", nyc_counties),
+  `$group`  = "zip, county",
+  `$limit`  = "50000"
+)
+ev_raw <- read_csv(ev_url, col_types = cols(zip = "c", county = "c", ev_count = "d"))
+head(ev_raw)
+```
+
+I also pull EV counts by model year to show how adoption has grown over time.
+
+```{r get-ev-year}
+ev_year_url <- soql_url(
+  "https://data.ny.gov/resource/w4pv-hbkt.csv",
+  `$select` = "model_year, count(*) AS ev_count",
+  `$where`  = paste0("fuel_type = 'ELECTRIC' AND record_type = 'VEH' AND county IN ", nyc_counties),
+  `$group`  = "model_year",
+  `$limit`  = "500"
+)
+ev_by_year <- read_csv(ev_year_url, col_types = cols(.default = "d"))
+```
+
+### 3.2 Public charging stations: U.S. Department of Energy AFDC (NREL API, JSON)
+
+The Alternative Fuels Data Center station locator API is free. `DEMO_KEY` works for light use; you can get your own free key at <https://developer.nrel.gov/signup/>.
+
+```{r get-stations}
+# Standard column layout used by the rest of the analysis
+empty_stations <- tibble(station_name = character(), zip = character(),
+                         latitude = numeric(), longitude = numeric(),
+                         ev_level2_evse_num = numeric(), ev_dc_fast_num = numeric())
+
+# Helper: find the first column whose name matches a pattern
+pick_col <- function(df, pattern, default = NA) {
+  hit <- grep(pattern, names(df), ignore.case = TRUE, value = TRUE)
+  if (length(hit) == 0) rep(default, nrow(df)) else df[[hit[1]]]
+}
+
+# Attempt 1: NREL API (JSON). DEMO_KEY is rate-limited, so this can fail.
+nrel_key <- Sys.getenv("NREL_API_KEY", "DEMO_KEY")
+stations_url <- paste0(
+  "https://developer.nrel.gov/api/alt-fuel-stations/v1.json?api_key=", nrel_key,
+  "&fuel_type=ELEC&state=NY&access=public&status=E&limit=all"
+)
+stations_raw <- tryCatch(
+  as_tibble(fromJSON(stations_url)$fuel_stations) |>
+    select(any_of(names(empty_stations))),
+  error = function(e) { message("NREL API failed: ", conditionMessage(e)); NULL }
+)
+
+# Attempt 2 (fallback, no key): the same AFDC station list republished on data.ny.gov
+if (is.null(stations_raw) || nrow(stations_raw) == 0) {
+  ny_raw <- tryCatch(
+    read_csv("https://data.ny.gov/resource/7rrd-248n.csv?$limit=50000",
+             col_types = cols(.default = "c")),
+    error = function(e) { message("data.ny.gov stations failed: ", conditionMessage(e)); NULL }
+  )
+  stations_raw <- if (is.null(ny_raw)) empty_stations else tibble(
+    station_name       = pick_col(ny_raw, "station_name"),
+    zip                = as.character(pick_col(ny_raw, "^zip")),
+    latitude           = as.numeric(pick_col(ny_raw, "^latitude")),
+    longitude          = as.numeric(pick_col(ny_raw, "^longitude")),
+    ev_level2_evse_num = as.numeric(pick_col(ny_raw, "level2", 0)),
+    ev_dc_fast_num     = as.numeric(pick_col(ny_raw, "dc_fast", 0))
+  )
+}
+stations_raw <- bind_rows(empty_stations, stations_raw)
+nrow(stations_raw)
+```
+
+### 3.3 Household income and population: U.S. Census ACS 5-year (Census API, JSON)
+
+The Census API works without a key for small numbers of requests. I request median household income (`B19013_001E`) and total population (`B01003_001E`) for every ZIP Code Tabulation Area (ZCTA).
+
+```{r get-census}
+# A free key from https://api.census.gov/data/key_signup.html makes this reliable.
+# Paste it between the quotes below, or leave it blank to try without a key.
+census_key <- Sys.getenv("CENSUS_API_KEY", "")
+
+acs_urls <- paste0(
+  "https://api.census.gov/data/", c(2022, 2023, 2021), "/acs/acs5",
+  "?get=NAME,B19013_001E,B01003_001E&for=zip%20code%20tabulation%20area:*",
+  ifelse(census_key == "", "", paste0("&key=", census_key))
+)
+
+acs_raw <- NULL
+for (u in acs_urls) {
+  acs_raw <- tryCatch({
+    txt <- paste(readLines(u, warn = FALSE), collapse = "")
+    if (!startsWith(trimws(txt), "[")) stop("Census API did not return JSON")
+    fromJSON(txt)
+  }, error = function(e) { message("Census request failed: ", conditionMessage(e)); NULL })
+  if (!is.null(acs_raw)) break
+}
+if (is.null(acs_raw)) stop("Census API unavailable. Get a free key at https://api.census.gov/data/key_signup.html")
+dim(acs_raw)   # character matrix; first row holds the column names
+```
+
+## 4. Data preparation and transformation
+
+### 4.1 Census: matrix to tidy table, fix types and missing codes
+
+The Census API returns a matrix of strings with the header in the first row, and uses large negative numbers (for example `-666666666`) to mean "not available". I convert it to a tibble, convert to numbers, and turn those codes into `NA`. NYC ZIP codes start with 100 to 104 (Manhattan, Staten Island, Bronx) or 111 to 116 (Queens, Brooklyn), plus 11004 and 11005 in Queens.
+
+```{r clean-census}
+acs <- as_tibble(acs_raw[-1, ], .name_repair = "minimal") |>
+  set_names(acs_raw[1, ]) |>
+  transmute(zip           = `zip code tabulation area`,
+            median_income = as.numeric(B19013_001E),
+            population    = as.numeric(B01003_001E)) |>
+  mutate(median_income = if_else(median_income < 0, NA_real_, median_income))
+
+nyc_zip_pattern <- "^(10[0-4]|11[1-46])\\d{2}$|^1100[45]$"
+acs_nyc <- acs |> filter(str_detect(zip, nyc_zip_pattern))
+nrow(acs_nyc)
+```
+
+### 4.2 EV registrations: clean ZIP codes and add borough
+
+```{r clean-ev}
+borough_lookup <- c("NEW YORK" = "Manhattan", "KINGS" = "Brooklyn", "QUEENS" = "Queens",
+                    "BRONX" = "Bronx", "RICHMOND" = "Staten Island")
+
+ev_zip <- ev_raw |>
+  mutate(zip = str_sub(str_trim(zip), 1, 5)) |>
+  filter(str_detect(zip, nyc_zip_pattern)) |>
+  mutate(borough = borough_lookup[county]) |>
+  group_by(zip) |>
+  summarise(borough  = borough[which.max(ev_count)],  # county with most EVs in that ZIP
+            ev_count = sum(ev_count),
+            .groups = "drop")
+```
+
+### 4.3 Charging stations: select columns, replace missing port counts, aggregate by ZIP
+
+Each station lists its number of Level 2 and DC fast charging ports. Missing counts mean zero ports of that type.
+
+```{r clean-stations}
+stations_nyc <- stations_raw |>
+  as_tibble() |>
+  transmute(station_name, zip = str_sub(as.character(zip), 1, 5), latitude, longitude,
+            level2_ports = replace_na(as.numeric(ev_level2_evse_num), 0),
+            dcfast_ports = replace_na(as.numeric(ev_dc_fast_num), 0),
+            total_ports  = level2_ports + dcfast_ports) |>
+  filter(str_detect(zip, nyc_zip_pattern))
+
+ports_zip <- stations_nyc |>
+  group_by(zip) |>
+  summarise(stations = n(), public_ports = sum(total_ports), .groups = "drop")
+nrow(stations_nyc)
+```
+
+### 4.4 Join everything into one ZIP-level table
+
+A ZIP with no public stations gets 0 ports. I compute EVs per 1,000 residents (adoption) and EVs per public port (the gap measure; ZIPs with zero ports use 1 in the denominator so the ratio is defined).
+
+```{r join}
+zip_data <- acs_nyc |>
+  inner_join(ev_zip, by = "zip") |>
+  left_join(ports_zip, by = "zip") |>
+  mutate(stations       = replace_na(stations, 0),
+         public_ports   = replace_na(public_ports, 0),
+         ev_per_1k      = ev_count / population * 1000,
+         ev_per_port    = ev_count / pmax(public_ports, 1),
+         ports_per_10k  = public_ports / population * 10000) |>
+  filter(population >= 1000, !is.na(median_income))
+nrow(zip_data)
+```
+
+### 4.5 Reshape: EV adoption by model year (wide to long for plotting)
+
+```{r reshape}
+ev_by_year_clean <- ev_by_year |>
+  filter(model_year >= 2011, model_year <= 2025) |>
+  arrange(model_year)
+
+zip_long <- zip_data |>
+  select(zip, borough, `EVs per 1,000 residents` = ev_per_1k,
+         `Public ports per 10,000 residents` = ports_per_10k,
+         `Median household income ($)` = median_income) |>
+  pivot_longer(-c(zip, borough), names_to = "measure", values_to = "value")
+```
+
+## 5. Describing the data
+
+```{r plot-year, fig.width=8, fig.height=4}
+ggplot(ev_by_year_clean, aes(model_year, ev_count)) +
+  geom_col(fill = "steelblue") +
+  labs(title = "Registered EVs in NYC by vehicle model year",
+       x = "Model year", y = "Registered EVs") +
+  theme_minimal()
+```
+
+```{r plot-distributions, fig.width=10, fig.height=6}
+ggplot(zip_long, aes(borough, value, fill = borough)) +
+  geom_boxplot(show.legend = FALSE) +
+  facet_wrap(~ measure, scales = "free_y", ncol = 1) +
+  labs(title = "ZIP-level EV adoption, charging access and income by borough",
+       x = NULL, y = NULL) +
+  theme_minimal()
+```
+
+### Map of public charging stations
+
+`leaflet` creates an interactive web map (zoom, pan, click a station for details). Circle size reflects the number of ports.
+
+```{r map-stations}
+stations_map <- filter(stations_nyc, !is.na(latitude), !is.na(longitude))
+if (nrow(stations_map) > 0) leaflet(stations_map) |>
+  addTiles() |>
+  addCircleMarkers(~longitude, ~latitude, radius = ~pmin(2 + sqrt(total_ports), 10),
+                   stroke = FALSE, fillOpacity = 0.6, color = "#1b7837",
+                   popup = ~paste0(station_name, "<br>Ports: ", total_ports))
+```
+
+## 6. Statistical analysis: does income predict EV adoption?
+
+```{r regression}
+m1 <- lm(log(ev_per_1k) ~ log(median_income) + borough, data = zip_data)
+summary(m1)
+
+b_income <- coef(m1)["log(median_income)"]
+p_income <- summary(m1)$coefficients["log(median_income)", "Pr(>|t|)"]
+cor_test <- cor.test(zip_data$ev_count, zip_data$public_ports, method = "spearman")
+cor_test
+```
+
+**Result:** `r if (exists('b_income')) paste0('Controlling for borough, a 10% higher median household income is associated with about a ', round((1.1^b_income - 1) * 100, 1), '% change in the EV ownership rate (p = ', signif(p_income, 3), '). The model explains ', round(summary(m1)$r.squared * 100, 1), '% of the variation in log EVs per 1,000 residents.') else 'The income regression could not run because the Census data did not load.'` `r if (exists('cor_test')) paste0('The Spearman correlation between EV count and public port count across ZIPs is ', round(cor_test$estimate, 2), ' (p = ', signif(cor_test$p.value, 3), ').') else ''`
+
+```{r plot-regression, fig.width=8, fig.height=5}
+ggplot(zip_data, aes(median_income, ev_per_1k, color = borough)) +
+  geom_point(alpha = 0.7) +
+  geom_smooth(aes(group = 1), method = "lm", color = "black") +
+  scale_x_log10(labels = scales::dollar) +
+  scale_y_log10() +
+  labs(title = "Higher-income ZIP codes have more EVs per resident",
+       x = "Median household income (log scale)",
+       y = "EVs per 1,000 residents (log scale)", color = "Borough") +
+  theme_minimal()
+```
+
+## 7. Something new: Random Forest prediction of EV demand
+
+A **Random Forest** is a machine-learning model we did not cover in class. It builds hundreds of decision trees, each on a random sample of the ZIP codes and a random subset of predictors, and averages their predictions. It captures non-linear patterns and interactions that a linear regression misses. I train it on 80% of ZIP codes, test on the other 20%, and compare it to linear regression with MAE (mean absolute error) and RMSE (root mean squared error).
+
+```{r random-forest}
+set.seed(607)
+model_df <- zip_data |>
+  mutate(borough = factor(borough),
+         log_income = log(median_income), log_pop = log(population)) |>
+  select(zip, ev_per_1k, log_income, log_pop, ports_per_10k, borough)
+
+train_idx <- sample(nrow(model_df), size = floor(0.8 * nrow(model_df)))
+train <- model_df[train_idx, ]
+test  <- model_df[-train_idx, ]
+
+rf <- randomForest(ev_per_1k ~ log_income + log_pop + ports_per_10k + borough,
+                   data = train, ntree = 500, importance = TRUE)
+lm_fit <- lm(ev_per_1k ~ log_income + log_pop + ports_per_10k + borough, data = train)
+
+metrics <- function(actual, pred) c(MAE = mean(abs(actual - pred)),
+                                    RMSE = sqrt(mean((actual - pred)^2)))
+rbind(`Linear regression` = metrics(test$ev_per_1k, predict(lm_fit, test)),
+      `Random Forest`     = metrics(test$ev_per_1k, predict(rf, test))) |>
+  round(2)
+
+varImpPlot(rf, type = 1, main = "Random Forest variable importance")
+```
+
+## 8. Identifying priority areas
+
+A ZIP code is a priority area when it has many EVs (or is predicted to) relative to the public ports available. I score each ZIP using the Random Forest's predicted EV adoption (fit on all ZIPs) and its current EVs per port, and rank them.
+
+```{r priority, fig.width=8, fig.height=6}
+rf_all <- randomForest(ev_per_1k ~ log_income + log_pop + ports_per_10k + borough,
+                       data = model_df, ntree = 500)
+
+priority <- zip_data |>
+  mutate(pred_ev_per_1k = predict(rf_all, model_df),
+         pred_ev_count  = pred_ev_per_1k * population / 1000,
+         priority_score = as.numeric(scale(log1p(ev_per_port))) +
+                          as.numeric(scale(log1p(pred_ev_count)))) |>
+  arrange(desc(priority_score))
+
+priority |>
+  select(zip, borough, median_income, ev_count, public_ports, ev_per_port,
+         pred_ev_per_1k, priority_score) |>
+  head(15) |>
+  mutate(across(where(is.numeric), \(x) round(x, 1))) |>
+  knitr::kable(caption = "Top 15 priority ZIP codes for new public chargers")
+
+priority |>
+  head(20) |>
+  ggplot(aes(reorder(zip, priority_score), ev_per_port, fill = borough)) +
+  geom_col() +
+  coord_flip() +
+  labs(title = "Top 20 priority ZIP codes: EVs per public charging port",
+       x = "ZIP code", y = "Registered EVs per public port", fill = "Borough") +
+  theme_minimal()
+```
+
+## 9. Conclusions
+
+* **Hypothesis 1 (income):** Section 6 tests whether income predicts EV adoption after accounting for borough. A positive income coefficient with p < 0.05 supports the hypothesis.
+* **Hypothesis 2 (gaps):** The Spearman correlation and the EVs-per-port ranking show whether chargers are placed where EVs are. ZIP codes at the top of the priority table have many EVs, or are predicted to, but few public ports.
+* **Machine learning:** The MAE and RMSE table shows whether the Random Forest predicts EV adoption better than linear regression on held-out ZIP codes.
+
+**Limitations:** Registration ZIP is where the owner lives, not where they charge. Many NYC drivers lack home parking, so they depend on public chargers more than the numbers suggest. ZIP codes are a coarse unit, and the analysis shows association, not causation. With roughly 170 NYC ZIP codes, the test set is small, so error estimates are noisy.
+
+**Future work:** Use census tracts with `sf` and `tigris` for true choropleth maps, add model-year trends by ZIP to forecast growth, and extend to Python, PostGIS and charging-site optimization.
+
+## 10. Challenges
+
+* The full registration dataset has millions of rows. Sending a SoQL query that aggregates on the server returned only the few hundred rows I needed.
+* The Census API returns a character matrix with the header in the first row and negative codes for missing values, which needed cleaning before joining.
+* ZIP codes in the three sources were in different formats (ZIP+4, ZCTA); trimming to 5 characters and filtering to NYC ZIP prefixes made them joinable.
+
+## 11. Sources
+
+* New York State DMV, Vehicle, Snowmobile, and Boat Registrations, data.ny.gov: <https://data.ny.gov/d/w4pv-hbkt>
+* U.S. Department of Energy, Alternative Fuels Data Center Station Locator API: <https://developer.nrel.gov/docs/transportation/alt-fuel-stations-v1/>
+* U.S. Census Bureau, American Community Survey 5-year estimates API: <https://www.census.gov/data/developers/data-sets/acs-5year.html>
+* Liaw, A. and Wiener, M. (2002). Classification and Regression by randomForest. *R News* 2(3).
+* Cheng, J., Karambelkar, B. and Xie, Y. *leaflet: Create Interactive Web Maps*. <https://rstudio.github.io/leaflet/>
