@@ -15,9 +15,9 @@ Data cleaning and joins by ZIP, pivot to long format, exploratory plots, Leaflet
 
 ## Reproduce
 1. `install.packages(c("tidyverse","jsonlite","randomForest","leaflet"))`
-2. Add a free Census API key in the census chunk.
-3. Open `geoai_chargewise.Rmd` in RStudio and Knit to HTML.
+2. Open `geoai_chargewise_final.Rmd` in RStudio and Knit to HTML. No API keys are needed; a Census key is optional.
 
 ## Files
-- `geoai_chargewise.Rmd`: source code
-- `geoai_chargewise.html`: knitted report
+- `geoai_chargewise_final.Rmd`: **final source code** (matches the RPubs report)
+- `geoai_chargewise_final.html`: **final knitted report**
+- `geoai_chargewise.Rmd` / `.html`: earlier Dec 14 version, kept for reference
