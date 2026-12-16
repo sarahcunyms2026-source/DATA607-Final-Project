@@ -7,6 +7,8 @@ DATA 607 Final Project, Fall 2026 · Sarah Abdelrahman
 
 **Project write-up:** [GeoAI_ChargeWise_Writeup.pdf](GeoAI_ChargeWise_Writeup.pdf)
 
+**Presentation slides:** [GeoAI_ChargeWise_Presentation.pdf](GeoAI_ChargeWise_Presentation.pdf)
+
 ## Data sources
 - NY State DMV vehicle registrations (data.ny.gov Socrata API, CSV)
 - DOE/NREL Alternative Fuel Stations API (JSON), with data.ny.gov fallback
@@ -29,4 +31,6 @@ Data cleaning and joins by ZIP, pivot to long format, exploratory plots, Leaflet
 - `geoai_chargewise_final.Rmd`: **final source code** (matches the RPubs report)
 - `geoai_chargewise_final.html`: **final knitted report**
 - `GeoAI_ChargeWise_Writeup.pdf`: project write-up
+- `GeoAI_ChargeWise_Presentation.pdf` / `.pptx`: final presentation slides (script in speaker notes)
+- `GeoAI_ChargeWise_Slides_with_Transcript.pdf`: slides with the presentation transcript
 - `geoai_chargewise.Rmd` / `.html`: earlier Dec 14 version, kept for reference
