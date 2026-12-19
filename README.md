@@ -37,6 +37,6 @@ Data cleaning and joins by ZIP, pivot to long format, exploratory plots, linear 
 ## Files
 - [`geoai_chargewise.Rmd`](geoai_chargewise.Rmd): **final source code** (with GIS maps)
 - [`geoai_chargewise.html`](geoai_chargewise.html): **final knitted report** (also served on GitHub Pages)
-- `GeoAI_ChargeWise_Writeup.pdf`: project write-up
-- `GeoAI_ChargeWise_Presentation.pdf` / `.pptx`: presentation slides (script in speaker notes)
-- `geoai_chargewise_final.Rmd` / `.html`: Dec 15 version before the GIS maps, kept for reference
+- [`GeoAI_ChargeWise_Writeup.pdf`](GeoAI_ChargeWise_Writeup.pdf): project write-up
+- [`GeoAI_ChargeWise_Presentation.pdf`](GeoAI_ChargeWise_Presentation.pdf) / [`.pptx`](GeoAI_ChargeWise_Presentation.pptx): presentation slides (script in speaker notes)
+- [`geoai_chargewise_final.Rmd`](geoai_chargewise_final.Rmd) / [`.html`](geoai_chargewise_final.html): Dec 15 version before the GIS maps, kept for reference
