@@ -7,6 +7,8 @@ DATA 607 Final Project, Fall 2026 · Sarah Abdelrahman · Instructor: Professor 
 
 **Published report (RPubs):** https://rpubs.com/SarahMSDS/geoai-chargewise
 
+**Final R Markdown source:** [geoai_chargewise.Rmd](https://github.com/sarahcunyms2026-source/DATA607-Final-Project/blob/main/geoai_chargewise.Rmd)
+
 **Project write-up:** [GeoAI_ChargeWise_Writeup.pdf](GeoAI_ChargeWise_Writeup.pdf)
 
 **Presentation slides:** [GeoAI_ChargeWise_Presentation.pdf](GeoAI_ChargeWise_Presentation.pdf)
@@ -33,8 +35,8 @@ Data cleaning and joins by ZIP, pivot to long format, exploratory plots, linear 
 2. Open `geoai_chargewise.Rmd` in RStudio and Knit to HTML. No API keys are needed; a Census key is optional.
 
 ## Files
-- `geoai_chargewise.Rmd`: **final source code** (with GIS maps)
-- `geoai_chargewise.html`: **final knitted report** (also served on GitHub Pages)
+- [`geoai_chargewise.Rmd`](geoai_chargewise.Rmd): **final source code** (with GIS maps)
+- [`geoai_chargewise.html`](geoai_chargewise.html): **final knitted report** (also served on GitHub Pages)
 - `GeoAI_ChargeWise_Writeup.pdf`: project write-up
 - `GeoAI_ChargeWise_Presentation.pdf` / `.pptx`: presentation slides (script in speaker notes)
 - `geoai_chargewise_final.Rmd` / `.html`: Dec 15 version before the GIS maps, kept for reference
