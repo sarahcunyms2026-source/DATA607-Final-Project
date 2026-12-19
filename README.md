@@ -1,5 +1,6 @@
 # GeoAI ChargeWise: EV Charging Gaps in New York City
 DATA 607 Final Project, Fall 2026 · 
+
 Sarah Abdelrahman · 
 Instructor: Professor Darwhin Gomez
 
