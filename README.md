@@ -3,21 +3,21 @@ DATA 607 Final Project, Fall 2026 · Sarah Abdelrahman · Instructor: Professor 
 
 **Research question:** Can EV registrations, household income, and public charging access identify current charging gaps and priority areas for new public EV chargers across NYC ZIP codes?
 
-**Interactive report (GitHub Pages):** https://sarahcunyms2026-source.github.io/DATA607-Final-Project/geoai_chargewise.html
+**Interactive report (GitHub Pages):** [geoai_chargewise.html](https://sarahcunyms2026-source.github.io/DATA607-Final-Project/geoai_chargewise.html)
 
-**Published report (RPubs):** https://rpubs.com/SarahMSDS/geoai-chargewise
+**Published report (RPubs):** [rpubs.com/SarahMSDS/geoai-chargewise](https://rpubs.com/SarahMSDS/geoai-chargewise)
 
-**Final R Markdown source:** [geoai_chargewise.Rmd](https://github.com/sarahcunyms2026-source/DATA607-Final-Project/blob/main/geoai_chargewise.Rmd)
+**Final R Markdown source:** [geoai_chargewise.Rmd](geoai_chargewise.Rmd)
 
 **Project write-up:** [GeoAI_ChargeWise_Writeup.pdf](GeoAI_ChargeWise_Writeup.pdf)
 
 **Presentation slides:** [GeoAI_ChargeWise_Presentation.pdf](GeoAI_ChargeWise_Presentation.pdf)
 
 ## Data sources
-- NY State DMV vehicle registrations (data.ny.gov Socrata API, CSV)
-- DOE/NREL Alternative Fuel Stations API (JSON), with data.ny.gov fallback
-- U.S. Census ACS 5-year API (median income, population by ZIP), with Census summary-file fallback
-- NYC ZIP Code Tabulation Area boundaries (GeoJSON)
+- [NY State DMV vehicle registrations](https://data.ny.gov/d/w4pv-hbkt) (data.ny.gov Socrata API, CSV)
+- [DOE/NREL Alternative Fuel Stations API](https://developer.nrel.gov/docs/transportation/alt-fuel-stations-v1/) (JSON), with [data.ny.gov fallback](https://data.ny.gov/d/7rrd-248n)
+- [U.S. Census ACS 5-year API](https://www.census.gov/data/developers/data-sets/acs-5year.html) (median income, population by ZIP), with Census summary-file fallback
+- [NYC ZIP Code Tabulation Area boundaries](https://github.com/fedhere/PUI2015_EC) (GeoJSON)
 
 ## Methods
 Data cleaning and joins by ZIP, pivot to long format, exploratory plots, linear regression (income vs. EV adoption), Spearman correlation (EVs vs. ports), Random Forest vs. linear model (MAE/RMSE), and priority-ZIP ranking.
@@ -32,11 +32,11 @@ Data cleaning and joins by ZIP, pivot to long format, exploratory plots, linear 
 
 ## Reproduce
 1. `install.packages(c("tidyverse","jsonlite","randomForest","leaflet","sf","ggspatial","ggrepel","rosm","prettymapr"))`
-2. Open `geoai_chargewise.Rmd` in RStudio and Knit to HTML. No API keys are needed; a Census key is optional.
+2. Open [geoai_chargewise.Rmd](geoai_chargewise.Rmd) in RStudio and Knit to HTML. No API keys are needed; a Census key is optional.
 
 ## Files
-- [`geoai_chargewise.Rmd`](geoai_chargewise.Rmd): **final source code** (with GIS maps)
-- [`geoai_chargewise.html`](geoai_chargewise.html): **final knitted report** (also served on GitHub Pages)
-- [`GeoAI_ChargeWise_Writeup.pdf`](GeoAI_ChargeWise_Writeup.pdf): project write-up
-- [`GeoAI_ChargeWise_Presentation.pdf`](GeoAI_ChargeWise_Presentation.pdf) / [`.pptx`](GeoAI_ChargeWise_Presentation.pptx): presentation slides (script in speaker notes)
-- [`geoai_chargewise_final.Rmd`](geoai_chargewise_final.Rmd) / [`.html`](geoai_chargewise_final.html): Dec 15 version before the GIS maps, kept for reference
+- [geoai_chargewise.Rmd](geoai_chargewise.Rmd): **final source code** (with GIS maps)
+- [geoai_chargewise.html](geoai_chargewise.html): **final knitted report** (also served on [GitHub Pages](https://sarahcunyms2026-source.github.io/DATA607-Final-Project/geoai_chargewise.html))
+- [GeoAI_ChargeWise_Writeup.pdf](GeoAI_ChargeWise_Writeup.pdf): project write-up
+- [GeoAI_ChargeWise_Presentation.pdf](GeoAI_ChargeWise_Presentation.pdf) / [.pptx](GeoAI_ChargeWise_Presentation.pptx): presentation slides (script in speaker notes)
+- [geoai_chargewise_final.Rmd](geoai_chargewise_final.Rmd) / [.html](geoai_chargewise_final.html): Dec 15 version before the GIS maps, kept for reference
