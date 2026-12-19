@@ -2,6 +2,7 @@
 DATA 607 Final Project, Fall 2026 · 
 
 Sarah Abdelrahman · 
+
 Instructor: Professor Darwhin Gomez
 
 **Research question:** Can EV registrations, household income, and public charging access identify current charging gaps and priority areas for new public EV chargers across NYC ZIP codes?
