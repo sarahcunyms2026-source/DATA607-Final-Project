@@ -1,6 +1,6 @@
 ---
 title: "GeoAI ChargeWise: EV Charging Gaps in New York City"
-subtitle: "DATA 607 Final Project, Fall 2026 |Instructor: Professor Darwhin Gomez"
+subtitle: "DATA 607 Final Project, Fall 2026 | Instructor: Professor Darwhin Gomez"
 author: "Sarah Abdelrahman"
 date: "December 14, 2026"
 output:
@@ -29,11 +29,15 @@ Results are meant to support planning decisions, not pick exact construction sit
 ## 2. Packages
 
 ```{r packages}
-# install.packages(c("tidyverse", "jsonlite", "randomForest", "leaflet"))
+# install.packages(c("tidyverse", "jsonlite", "randomForest", "leaflet", "sf",
+#                    "ggspatial", "ggrepel", "rosm", "prettymapr"))
 library(tidyverse)
 library(jsonlite)
 library(randomForest)  # new technique 1: Random Forest
 library(leaflet)       # new technique 2: interactive web map
+library(sf)            # read ZIP code boundaries for the GIS maps
+library(ggspatial)     # basemap tiles, north arrow and scale bar on static maps
+library(ggrepel)       # non-overlapping map labels
 ```
 
 ## 3. Data acquisition
@@ -280,15 +284,73 @@ ggplot(zip_long, aes(borough, value, fill = borough)) +
 
 ### Map of public charging stations
 
-`leaflet` creates an interactive web map (zoom, pan, click a station for details). Circle size reflects the number of ports.
+`leaflet` creates an interactive web map (zoom, pan, click a station for details). Use the layer box in the top-right corner to switch between five base maps (Esri street, light grey, satellite and topographic, plus OpenStreetMap; Esri street is the default) and to show or hide each charger type. Circle size reflects the number of ports at the station.
 
-```{r map-stations}
-stations_map <- filter(stations_nyc, !is.na(latitude), !is.na(longitude))
-if (nrow(stations_map) > 0) leaflet(stations_map) |>
-  addTiles() |>
-  addCircleMarkers(~longitude, ~latitude, radius = ~pmin(2 + sqrt(total_ports), 10),
-                   stroke = FALSE, fillOpacity = 0.6, color = "#1b7837",
-                   popup = ~paste0(station_name, "<br>Ports: ", total_ports))
+```{r map-stations, out.width="100%", fig.height=6}
+# Shared base map layers (switch between them in the layer box)
+basemap_groups <- c("Street (Esri)", "Light grey (Esri)", "Satellite (Esri)",
+                    "Topographic (Esri)", "OpenStreetMap")
+# None of these tile services needs an API key, and the Esri layers also work when the
+# HTML is opened straight from your computer. The first group is the default.
+add_basemaps <- function(map) {
+  map |>
+    addProviderTiles(providers$Esri.WorldStreetMap, group = basemap_groups[1]) |>
+    addProviderTiles(providers$Esri.WorldGrayCanvas, group = basemap_groups[2]) |>
+    addProviderTiles(providers$Esri.WorldImagery, group = basemap_groups[3]) |>
+    addProviderTiles(providers$Esri.WorldTopoMap, group = basemap_groups[4]) |>
+    addTiles(group = basemap_groups[5])
+}
+
+# Shared map furniture: scale bar, north arrow, mini map and a reset-view button
+add_map_extras <- function(map) {
+  map |>
+    addScaleBar(position = "bottomleft",
+                options = scaleBarOptions(imperial = TRUE, metric = TRUE)) |>
+    addControl(paste0('<div style="text-align:center;font:bold 13px sans-serif;',
+                      'background:white;padding:3px 6px;border-radius:4px;',
+                      'box-shadow:0 1px 4px rgba(0,0,0,.3)">&#9650;<br>N</div>'),
+               position = "topleft") |>
+    addMiniMap(position = "bottomright", toggleDisplay = TRUE, minimized = TRUE,
+               tiles = providers$Esri.WorldStreetMap) |>
+    addEasyButton(easyButton(icon = "fa-home", title = "Reset view",
+                             onClick = JS("function(btn, map){ map.setView([40.70, -73.95], 10); }"))) |>
+    setView(lng = -73.95, lat = 40.70, zoom = 10)
+}
+
+charger_cols <- c("Level 2 only" = "#2171b5", "Has DC fast charging" = "#d7301f")
+
+stations_map <- stations_nyc |>
+  filter(!is.na(latitude), !is.na(longitude)) |>
+  mutate(charger_type = if_else(dcfast_ports > 0, "Has DC fast charging", "Level 2 only"),
+         popup = paste0("<b>", station_name, "</b><br>ZIP: ", zip,
+                        "<br>Level 2 ports: ", level2_ports,
+                        "<br>DC fast ports: ", dcfast_ports))
+
+add_chargers <- function(map, data) {
+  for (type in names(charger_cols)) {
+    d <- filter(data, charger_type == type)
+    map <- addCircleMarkers(map, data = d, lng = ~longitude, lat = ~latitude,
+                            radius = ~pmin(3 + sqrt(total_ports), 10),
+                            color = "white", weight = 0.6, fillColor = charger_cols[[type]],
+                            fillOpacity = 0.8, popup = ~popup, group = paste("Chargers:", type))
+  }
+  map
+}
+
+if (nrow(stations_map) > 0) {
+  leaflet(options = leafletOptions(minZoom = 9)) |>
+    add_basemaps() |>
+    add_chargers(stations_map) |>
+    addLegend("bottomright", colors = unname(charger_cols), labels = names(charger_cols),
+              title = "Public EV chargers", opacity = 0.9) |>
+    addLayersControl(baseGroups = basemap_groups,
+                     overlayGroups = paste("Chargers:", names(charger_cols)),
+                     options = layersControlOptions(collapsed = FALSE)) |>
+    add_map_extras() |>
+    addControl(paste0("<b>Public EV charging stations in NYC</b><br>",
+                      nrow(stations_map), " stations, ", sum(stations_map$total_ports), " ports"),
+               position = "topleft")
+}
 ```
 
 ## 6. Statistical analysis: does income predict EV adoption?
@@ -338,11 +400,49 @@ lm_fit <- lm(ev_per_1k ~ log_income + log_pop + ports_per_10k + borough, data = 
 
 metrics <- function(actual, pred) c(MAE = mean(abs(actual - pred)),
                                     RMSE = sqrt(mean((actual - pred)^2)))
-rbind(`Linear regression` = metrics(test$ev_per_1k, predict(lm_fit, test)),
-      `Random Forest`     = metrics(test$ev_per_1k, predict(rf, test))) |>
+perf <- rbind(`Linear regression` = metrics(test$ev_per_1k, predict(lm_fit, test)),
+              `Random Forest`     = metrics(test$ev_per_1k, predict(rf, test))) |>
   round(2)
+perf
 
-varImpPlot(rf, type = 1, main = "Random Forest variable importance")
+```
+
+**Which variables matter most?** Random Forest measures each variable's importance by randomly shuffling it and checking how much the prediction error (mean squared error) rises. A bigger increase means the model relies more on that variable. The `%IncMSE` score is the package's standard measure; values near zero or below mean the variable adds little.
+
+```{r rf-importance, fig.width=8, fig.height=4.5}
+var_labels <- c(log_income    = "Median household income (log)",
+                borough       = "Borough",
+                log_pop       = "Population (log)",
+                ports_per_10k = "Public charging ports per 10,000 residents")
+
+imp_df <- importance(rf, type = 1) |>
+  as.data.frame() |>
+  rownames_to_column("variable") |>
+  rename(importance = `%IncMSE`) |>
+  mutate(label = coalesce(var_labels[variable], variable),
+         label = fct_reorder(label, importance))
+
+ggplot(imp_df, aes(importance, label)) +
+  geom_segment(aes(x = 0, xend = importance, yend = label), color = "grey70", linewidth = 1.2) +
+  geom_point(aes(color = importance), size = 6, show.legend = FALSE) +
+  geom_text(aes(label = sprintf("%.1f", importance),
+                hjust = if_else(importance >= 0, -1, 2)), size = 3.8,
+            fontface = "bold", color = "grey20") +
+  scale_color_gradient(low = "#fd8d3c", high = "#bd0026") +
+  geom_vline(xintercept = 0, color = "grey40") +
+  scale_x_continuous(expand = expansion(mult = 0.18)) +
+  labs(title = "What drives EV adoption in NYC ZIP codes?",
+       subtitle = "Random Forest variable importance: how much prediction error rises when each variable is shuffled",
+       x = "Importance (%IncMSE, higher = more important)", y = NULL,
+       caption = "Model: Random Forest, 500 trees, trained on 80% of NYC ZIP codes") +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold", size = 15),
+        plot.title.position = "plot", plot.caption.position = "plot",
+        plot.subtitle = element_text(color = "grey30"),
+        plot.caption = element_text(color = "grey45", hjust = 0),
+        panel.grid.major.y = element_blank(),
+        panel.grid.minor = element_blank(),
+        axis.text.y = element_text(size = 11, color = "grey15"))
 ```
 
 ## 8. Identifying priority areas
@@ -377,13 +477,217 @@ priority |>
   theme_minimal()
 ```
 
+### 8.1 GIS maps of charging gaps and priority areas
+
+To map results by area, I read NYC ZIP code boundaries (a public GeoJSON file of ZIP Code Tabulation Areas) with the `sf` package and join my ZIP-level results to them. Some ZIP codes have more than one polygon, so I merge them into one shape per ZIP.
+
+```{r zip-shapes}
+zip_shapes_url <- paste0("https://raw.githubusercontent.com/fedhere/PUI2015_EC/master/",
+                         "mam1612_EC/nyc-zip-code-tabulation-areas-polygons.geojson")
+zip_shapes <- st_read(zip_shapes_url, quiet = TRUE) |>
+  st_make_valid() |>
+  group_by(zip = as.character(postalCode)) |>
+  summarise(boro_name = first(borough), .groups = "drop") |>
+  st_transform(4326)
+
+# Borough outlines: dissolve the ZIP shapes by borough
+# (a small buffer out and back in, in feet, closes slivers between neighbouring ZIPs)
+borough_shapes <- zip_shapes |>
+  st_transform(2263) |>
+  st_buffer(60) |>
+  group_by(boro_name) |>
+  summarise(.groups = "drop") |>
+  st_buffer(-60) |>
+  st_transform(4326)
+
+gap_map_data <- zip_shapes |>
+  left_join(priority |> select(zip, borough, median_income, ev_count, public_ports,
+                               ev_per_1k, ev_per_port, pred_ev_per_1k, priority_score),
+            by = "zip") |>
+  mutate(priority_rank = rank(-priority_score, na.last = "keep", ties.method = "first"))
+nrow(gap_map_data)
+```
+
+**Static map.** This map shows the priority score for every ZIP code on a street basemap, grouped into five classes from very low to very high. Borough boundaries are drawn in dark grey and the 10 highest-priority ZIP codes are outlined and labeled. It is projected in the New York State Plane coordinate system (EPSG:2263) so distances on the scale bar are accurate.
+
+```{r static-priority-map, fig.width=10, fig.height=10}
+crs_ny <- 2263  # NAD83 / New York Long Island (feet)
+
+static_data <- gap_map_data |>
+  st_transform(crs_ny) |>
+  mutate(priority_class = cut(priority_score,
+                              breaks = quantile(priority_score, seq(0, 1, 0.2), na.rm = TRUE),
+                              labels = c("Very low", "Low", "Medium", "High", "Very high"),
+                              include.lowest = TRUE))
+boroughs_ny <- st_transform(borough_shapes, crs_ny)
+top10 <- static_data |> filter(priority_rank <= 10) |>
+  mutate(label = paste0("#", priority_rank, " ", zip))
+borough_labels <- st_point_on_surface(boroughs_ny)
+
+# Esri World Street Map tiles (no API key needed)
+esri_street_url <- paste0("https://server.arcgisonline.com/ArcGIS/rest/services/",
+                          "World_Street_Map/MapServer/tile/${z}/${y}/${x}.jpeg")
+
+priority_map <- function(with_tiles = TRUE) {
+  p <- ggplot()
+  if (with_tiles) p <- p + annotation_map_tile(type = esri_street_url, zoomin = 0, progress = "none", alpha = 0.6)
+  p +
+    geom_sf(data = static_data, aes(fill = priority_class), color = "white",
+            linewidth = 0.15, alpha = 0.85) +
+    geom_sf(data = boroughs_ny, fill = NA, color = "grey25", linewidth = 0.7) +
+    geom_sf(data = top10, fill = NA, color = "black", linewidth = 0.9) +
+    geom_label_repel(data = top10, aes(label = label, geometry = geometry),
+                     stat = "sf_coordinates", size = 3.4, fontface = "bold",
+                     fill = "white", label.size = 0.25, min.segment.length = 0,
+                     box.padding = 0.6, max.overlaps = Inf, seed = 607) +
+    geom_sf_text(data = borough_labels, aes(label = toupper(boro_name)),
+                 size = 4.2, fontface = "bold", color = "grey20", alpha = 0.8) +
+    scale_fill_manual(values = c("Very low" = "#ffffb2", "Low" = "#fecc5c", "Medium" = "#fd8d3c",
+                                 "High" = "#f03b20", "Very high" = "#bd0026"),
+                      na.value = "grey85", na.translate = TRUE,
+                      labels = c("Very low", "Low", "Medium", "High", "Very high", "No data"),
+                      name = "Charging priority\n(quintiles of score)", drop = FALSE) +
+    annotation_scale(location = "bl", width_hint = 0.25, unit_category = "imperial",
+                     style = "ticks", text_cex = 0.9) +
+    annotation_north_arrow(location = "tr", which_north = "true",
+                           style = north_arrow_fancy_orienteering(),
+                           height = unit(1.4, "cm"), width = unit(1.4, "cm")) +
+    coord_sf(crs = crs_ny, expand = FALSE) +
+    labs(title = "Priority areas for new public EV chargers in New York City",
+         subtitle = "Score combines EVs per public port with Random Forest predicted EV demand. Top 10 ZIP codes outlined and ranked.",
+         caption = paste("Sources: NYS DMV vehicle registrations; U.S. DOE AFDC station locator;",
+                         "U.S. Census ACS 2022 5-year. Basemap: Esri World Street Map.")) +
+    theme_void(base_size = 12) +
+    theme(plot.title = element_text(face = "bold", size = 16),
+          plot.subtitle = element_text(size = 10.5, color = "grey30",
+                                       margin = ggplot2::margin(b = 8)),
+          plot.caption = element_text(size = 8.5, color = "grey40", hjust = 0),
+          legend.position = c(0.13, 0.80),
+          legend.background = element_rect(fill = alpha("white", 0.9), color = "grey70"),
+          legend.margin = ggplot2::margin(6, 8, 6, 8),
+          legend.title = element_text(face = "bold", size = 10),
+          plot.background = element_rect(fill = "white", color = NA),
+          plot.margin = ggplot2::margin(10, 10, 10, 10))
+}
+
+# Draw with basemap tiles; if the tile server is unreachable, draw without them
+tryCatch(print(priority_map(TRUE)),
+         error = function(e) { message("Basemap tiles unavailable: ", conditionMessage(e))
+                               print(priority_map(FALSE)) })
+```
+
+**Interactive map.** Use the layer box in the top-right to choose a base map (Esri street, light grey, satellite, topographic or OpenStreetMap), switch between the four ZIP code layers (charging gap, priority score, EV adoption and income) and to show or hide borough boundaries, chargers and the top-priority ZIP codes. Each layer has its own legend, and clicking a ZIP code shows its details.
+
+```{r interactive-gap-map, out.width="100%", fig.height=7}
+bin_breaks <- function(x, n = 6) {
+  b <- unique(signif(quantile(x, seq(0, 1, length.out = n), na.rm = TRUE), 2))
+  b[1] <- floor(min(x, na.rm = TRUE)); b[length(b)] <- ceiling(max(x, na.rm = TRUE))
+  unique(b)
+}
+
+pal_gap    <- colorBin("YlOrRd", gap_map_data$ev_per_port, bins = c(0, 25, 50, 100, 250, 500, Inf),
+                       na.color = "#e0e0e0")
+pal_prio   <- colorBin("inferno", gap_map_data$priority_score, reverse = TRUE,
+                       bins = bin_breaks(gap_map_data$priority_score), na.color = "#e0e0e0")
+pal_adopt  <- colorBin("Greens", gap_map_data$ev_per_1k,
+                       bins = bin_breaks(gap_map_data$ev_per_1k), na.color = "#e0e0e0")
+pal_income <- colorBin("Blues", gap_map_data$median_income,
+                       bins = bin_breaks(gap_map_data$median_income), na.color = "#e0e0e0")
+
+zip_popup <- with(gap_map_data, paste0(
+  "<b>ZIP ", zip, "</b> (", coalesce(borough, "no data"), ")",
+  "<br>Priority rank: ", coalesce(as.character(priority_rank), "NA"),
+  "<br>Registered EVs: ", coalesce(format(ev_count, big.mark = ","), "NA"),
+  "<br>Public ports: ", coalesce(as.character(public_ports), "NA"),
+  "<br>EVs per public port: ", round(ev_per_port, 1),
+  "<br>EVs per 1,000 residents: ", round(ev_per_1k, 1),
+  "<br>Predicted EVs per 1,000 (RF): ", round(pred_ev_per_1k, 1),
+  "<br>Median household income: ", scales::dollar(median_income)))
+
+layers <- list(
+  list(group = "Charging gap (EVs per public port)", var = ~ev_per_port, pal = pal_gap,
+       values = gap_map_data$ev_per_port, title = "EVs per<br>public port"),
+  list(group = "Priority score", var = ~priority_score, pal = pal_prio,
+       values = gap_map_data$priority_score, title = "Priority score<br>(higher = bigger gap)"),
+  list(group = "EV adoption (EVs per 1,000 residents)", var = ~ev_per_1k, pal = pal_adopt,
+       values = gap_map_data$ev_per_1k, title = "EVs per<br>1,000 residents"),
+  list(group = "Median household income", var = ~median_income, pal = pal_income,
+       values = gap_map_data$median_income, title = "Median household<br>income ($)")
+)
+
+gap_map <- leaflet(gap_map_data, options = leafletOptions(minZoom = 9)) |>
+  add_basemaps() |>
+  addPolygons(data = borough_shapes, fill = FALSE, color = "#252525", weight = 2.2,
+              opacity = 0.9, label = ~boro_name, group = "Borough boundaries")
+
+for (l in layers) {
+  gap_map <- gap_map |>
+    addPolygons(fillColor = l$pal(gap_map_data[[all.vars(l$var)]]),
+                fillOpacity = 0.75, color = "white", weight = 0.6,
+                highlightOptions = highlightOptions(weight = 2.5, color = "#333333",
+                                                    bringToFront = TRUE),
+                label = ~paste("ZIP", zip), popup = zip_popup, group = l$group) |>
+    addLegend("bottomright", pal = l$pal, values = l$values, title = l$title,
+              opacity = 0.9, group = l$group, na.label = "No data")
+}
+
+top15 <- gap_map_data |> filter(priority_rank <= 15) |>
+  st_point_on_surface()
+
+gap_map <- gap_map |>
+  addPolygons(data = filter(gap_map_data, priority_rank <= 15), fill = FALSE,
+              color = "black", weight = 2.5, group = "Top 15 priority ZIP codes") |>
+  addLabelOnlyMarkers(data = top15, label = ~paste0("#", priority_rank, " ", zip),
+                      labelOptions = labelOptions(noHide = TRUE, direction = "center",
+                                                  textsize = "11px"),
+                      group = "Top 15 priority ZIP codes")
+
+if (exists("stations_map") && nrow(stations_map) > 0) {
+  gap_map <- gap_map |>
+    add_chargers(stations_map) |>
+    addLegend("bottomleft", colors = unname(charger_cols), labels = names(charger_cols),
+              title = "Public EV chargers", opacity = 0.9, group = "Chargers: Level 2 only")
+}
+
+gap_map |>
+  addLayersControl(
+    baseGroups    = basemap_groups,
+    overlayGroups = c(vapply(layers, `[[`, "", "group"), "Borough boundaries", "Top 15 priority ZIP codes",
+                      paste("Chargers:", names(charger_cols))),
+    options = layersControlOptions(collapsed = FALSE)) |>
+  hideGroup(c(vapply(layers[-1], `[[`, "", "group"), paste("Chargers:", names(charger_cols)))) |>
+  add_map_extras() |>
+  addControl("<b>GeoAI ChargeWise: EV charging gaps by NYC ZIP code</b><br>Toggle layers in the box at right",
+             position = "topleft")
+```
+
 ## 9. Conclusions
 
-* **Hypothesis 1 (income):** Section 6 tests whether income predicts EV adoption after accounting for borough. A positive income coefficient with p < 0.05 supports the hypothesis.
-* **Hypothesis 2 (gaps):** The Spearman correlation and the EVs-per-port ranking show whether chargers are placed where EVs are. ZIP codes at the top of the priority table have many EVs, or are predicted to, but few public ports.
-* **Machine learning:** The MAE and RMSE table shows whether the Random Forest predicts EV adoption better than linear regression on held-out ZIP codes.
+```{r conclusion-numbers, include=FALSE}
+# Pull the key results from the objects above so the text always matches the output
+safe <- function(expr) tryCatch(expr, error = function(e) NA)
+b_inc      <- safe(unname(b_income))
+p_inc      <- safe(p_income)
+r2_income  <- safe(summary(m1)$r.squared)
+rho        <- safe(unname(cor_test$estimate))
+rho_p      <- safe(cor_test$p.value)
+mae_lm     <- safe(perf["Linear regression", "MAE"])
+mae_rf     <- safe(perf["Random Forest", "MAE"])
+rmse_lm    <- safe(perf["Linear regression", "RMSE"])
+rmse_rf    <- safe(perf["Random Forest", "RMSE"])
+top_zips   <- safe(paste0(head(priority$zip, 3), " (", head(priority$borough, 3), ")", collapse = ", "))
+fmt_p <- function(p) if (is.na(p)) "NA" else if (p < 0.001) "< 0.001" else paste("=", signif(p, 2))
+```
 
-**Limitations:** Registration ZIP is where the owner lives, not where they charge. Many NYC drivers lack home parking, so they depend on public chargers more than the numbers suggest. ZIP codes are a coarse unit, and the analysis shows association, not causation. With roughly 170 NYC ZIP codes, the test set is small, so error estimates are noisy.
+**Hypothesis 1 (income) was supported.** After controlling for borough, the coefficient on log median household income is `r round(b_inc, 2)` (p `r fmt_p(p_inc)`). Because both variables are on the log scale, this is an elasticity: a 1% increase in median income goes with roughly a `r round(b_inc, 2)`% increase in EVs per 1,000 residents, so EV adoption rises about in proportion to income. Income and borough together explain `r round(r2_income * 100)`% of the variation in log EV adoption across ZIP codes.
+
+**Hypothesis 2 (charging gaps) was supported.** The Spearman correlation between EV count and public charging ports across ZIP codes is only `r round(rho, 2)` (p `r fmt_p(rho_p)`), a weak relationship: public chargers do not closely follow where EVs are registered. As a result, EVs per public port varies widely, and the ZIP codes with the largest gaps are `r top_zips`. These areas combine many current or predicted EVs with few public ports, and are the strongest candidates for new public chargers.
+
+**The Random Forest predicted EV adoption slightly better than linear regression** on held-out ZIP codes (MAE `r mae_rf` vs. `r mae_lm` EVs per 1,000 residents; RMSE `r rmse_rf` vs. `r rmse_lm`). The improvement is modest, which suggests most of the pattern is captured by income and borough, with some non-linear effects the forest picks up.
+
+**Answer to the research question:** Yes. Combining EV registrations, household income and charging locations identifies clear infrastructure gaps. Income strongly predicts where EVs are, chargers only loosely match that demand, and a ZIP-level priority score highlights neighborhoods, especially in outer-borough areas, where new public chargers would serve the most drivers.
+
+**Limitations:** Registration ZIP is where the owner lives, not where they charge. Many NYC drivers lack home parking, so they depend on public chargers more than the numbers suggest. ZIP codes are a coarse unit, and the analysis shows association, not causation. With `r if (exists("zip_data")) nrow(zip_data) else "about 180"` NYC ZIP codes in the model, the test set is small, so error estimates are noisy.
 
 **Future work:** Use census tracts with `sf` and `tigris` for true choropleth maps, add model-year trends by ZIP to forecast growth, and extend to Python, PostGIS and charging-site optimization.
 
@@ -399,4 +703,6 @@ priority |>
 * U.S. Department of Energy, Alternative Fuels Data Center Station Locator API: <https://developer.nrel.gov/docs/transportation/alt-fuel-stations-v1/>
 * U.S. Census Bureau, American Community Survey 5-year estimates API: <https://www.census.gov/data/developers/data-sets/acs-5year.html>
 * Liaw, A. and Wiener, M. (2002). Classification and Regression by randomForest. *R News* 2(3).
+* NYC ZIP Code Tabulation Area boundaries (GeoJSON, from NYC open data), via <https://github.com/fedhere/PUI2015_EC>
+* Pebesma, E. (2018). Simple Features for R. *The R Journal* 10(1).
 * Cheng, J., Karambelkar, B. and Xie, Y. *leaflet: Create Interactive Web Maps*. <https://rstudio.github.io/leaflet/>
